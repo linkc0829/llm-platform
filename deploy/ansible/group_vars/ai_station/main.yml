@@ -13,8 +13,10 @@ model_id: thinkingmachines/Inkling-2-Mini
 model_revision: c9d028302cd0f035fdf8e7e91f089a4ce94d2195
 served_model_name: inkling-2-mini
 # Measured 2026-11-27: weights 18.24 GiB, KV (BF16 on Ada) 23.79 GiB =
-# 318,720 tokens, 3.24 concurrent full-length requests at utilization 0.90.
-vllm_max_model_len: 98304
+# 318,720 tokens at utilization 0.90. The model supports 1M; the KV is the cap.
+# 256K leaves room for only ~1.2 full-length requests at once: the KV is
+# shared, so one 256K conversation can crowd out the others.
+vllm_max_model_len: 262144
 kb_embed_model: gemini-embedding-2
 # Requests the model runs at once (vLLM --max-num-seqs). The gateway's global
 # in-flight cap is the same number, so overload is a 429 at the gateway instead

@@ -30,7 +30,7 @@ services:
       - --dtype
       - auto
       - --max-model-len
-      - "${VLLM_MAX_MODEL_LEN:-98304}"
+      - "${VLLM_MAX_MODEL_LEN:-262144}"
       - --gpu-memory-utilization
       - "${VLLM_GPU_MEM_UTIL:-0.90}"
       - --max-num-seqs
