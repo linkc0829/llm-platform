@@ -23,6 +23,22 @@
       host (or rerun with -e allow_reboot=true), then run the play again.
   when: nvidia_driver_install is changed and not allow_reboot | bool and not ansible_check_mode
 
+# A background upgrade once replaced the userspace libraries under a loaded
+# kernel module (595.84 vs 595.99.02), and no GPU container could start until a
+# reboot. Holding the branch's packages leaves driver changes to this role.
+# To change branch: `apt-mark unhold` the old packages first, then rerun.
+- name: List installed packages
+  ansible.builtin.package_facts:
+    manager: apt
+
+- name: Hold the driver branch's packages
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: "{{ ansible_facts.packages.keys() | select('search', 'nvidia.*-' ~ branch ~ '(-|$)') | sort }}"
+  vars:
+    branch: "{{ nvidia_driver_package | regex_search('[0-9]+') }}"
+
 - name: Check the GPU is visible
   ansible.builtin.command: nvidia-smi -L
   changed_when: false

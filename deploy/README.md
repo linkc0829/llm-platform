@@ -31,7 +31,7 @@ ansible-playbook site.yml --ask-vault-pass --tags stack -e only=platform   # app
 | Role | Does |
 | --- | --- |
 | `host_time` | UTC; internal NTP once `ntp_server` is set (public NTP is blocked) |
-| `nvidia_driver` | driver + headers; reboots only with `-e allow_reboot=true`, otherwise stops and asks for a reboot |
+| `nvidia_driver` | driver + headers; reboots only with `-e allow_reboot=true`, otherwise stops and asks for a reboot. Puts the branch's `nvidia*-<branch>` packages on apt hold so a background upgrade cannot leave the userspace ahead of the loaded kernel module (which stops every new GPU container until a reboot). To change branch, `apt-mark unhold` the old packages first |
 | `docker`, `nvidia_toolkit` | Docker's apt repo, the NVIDIA toolkit; `daemon.json` with log rotation, the nvidia runtime and `live-restore`, so a Docker daemon restart does not restart vLLM. The first run that turns `live-restore` on still restarts the containers once |
 | `ai_dirs` | the directories below, the `ailogs` group, pre-created 0640 log files |
 | `firewall` | UFW: SSH from `ssh_subnets` first, then 12599/12598/3000 from `client_subnets`. **Docker-published ports skip UFW**, so the same allowlist also goes into Docker's `DOCKER-USER` chain, for the default-route interface only (a second LAN-facing NIC would need adding) |
