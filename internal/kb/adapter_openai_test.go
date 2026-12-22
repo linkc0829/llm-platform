@@ -100,6 +100,9 @@ func TestGroundingSystemWhitelistsProcedureEvidence(t *testing.T) {
 		"ui_inventory, procedure_unlabeled, procedure_inferred, or general cannot support steps or sequence",
 		"A procedure_visual section is a coordinate-and-screenshot visual review",
 		"never which control was clicked",
+		// Without this a strict model refuses a whole procedure for one unnamed click.
+		"state each unlabeled step as an unnamed click whose control is not recorded",
+		"This holds even when every step is unlabeled",
 		// Without this the steps-only guardrail reads as a blanket ban and the model
 		// refuses button-location questions even with the right section in the top 3.
 		"ui_inventory sections are the authoritative record of which controls a screen contains",

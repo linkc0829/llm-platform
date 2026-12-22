@@ -133,6 +133,14 @@ const groundingSystem = `You answer questions ONLY using the provided context se
 	`Reply in the same language as the question. ` +
 	`A procedure_visual section is a coordinate-and-screenshot visual review, not a UIA-resolved control; identify it as visual evidence when relying on it. ` +
 	`A procedure_unlabeled section proves only that a click occurred, never which control was clicked. ` +
+	// Muse-Glimmer read the two rules above as "any unlabeled step voids the whole
+	// procedure": on the D eval it refused 6 procedures whose overview is
+	// procedure_unlabeled but whose other steps carry procedure evidence, quoting
+	// those very steps in the refusal. Inkling answered them step by step. The gap is
+	// one unnamed click, not an unknown procedure, so say how to answer it. Refusing
+	// when every step is unlabeled cost three one-click procedures (登入-離開系統)
+	// that the eval expects answered as "one unnamed click, control not recorded".
+	`When some steps of a procedure are unlabeled clicks and others have procedure or procedure_visual evidence, answer with all steps in their recorded order: name the control only where that evidence names it, and state each unlabeled step as an unnamed click whose control is not recorded. This holds even when every step is unlabeled: listing the unnamed clicks in order answers the question, so do not refuse it; only never name or guess the clicked control. ` +
 	// Refuse on absence, not on wording. The model kept quoting the correct answer and
 	// then declining: asked which API 點餐 calls, it printed POST /terminal/v1/order and
 	// added "but the context does not explicitly define which one 點餐 itself maps to".
