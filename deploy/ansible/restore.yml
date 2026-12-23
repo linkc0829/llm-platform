@@ -26,9 +26,15 @@
           Rerun with -e confirm_overwrite=true to replace it with the backup.
       when: restore_existing.stat.exists and not confirm_overwrite | bool
 
-    - name: Stop platform and observability
+    # Optional: deployed by pos-source.yml, not by site.yml.
+    - name: Look for the source-query MCP
+      ansible.builtin.command: docker ps -aq --filter label=com.docker.compose.project=pos-source
+      register: restore_mcp
+      changed_when: false
+
+    - name: Stop every writer
       ansible.builtin.command: "docker compose -p {{ item }} stop"
-      loop: [platform, observability]
+      loop: "{{ ['platform', 'observability'] + (['pos-source'] if restore_mcp.stdout else []) }}"
       changed_when: true
 
     - name: Create the remote backup directory
@@ -65,4 +71,6 @@
 
     - name: Next step
       ansible.builtin.debug:
-        msg: Restored; nothing was started. Run `ansible-playbook site.yml --tags stack`.
+        msg: >-
+          Restored; nothing was started. Run `ansible-playbook site.yml --tags stack`.
+          {{ 'Then start the source-query MCP on the host: `sudo docker compose -p pos-source start`.' if restore_mcp.stdout else '' }}

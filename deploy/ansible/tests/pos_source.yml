@@ -1,0 +1,184 @@
+---
+# CI only: the real pos_source role with real Docker on the (disposable)
+# GitHub runner. The packages hold a made-up git repo and a tiny image whose
+# health check reads the mounted files as UID 65532, as the real server does.
+#   sudo ansible-playbook -i localhost, -c local tests/pos_source.yml
+- name: Source-query MCP role
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    ai_root: /srv/ai-pos-source-test
+    packages: /tmp/pos-source-packages
+    data_dir: "{{ ai_root }}/pos-source"
+    no_leftovers_cmd: "ls -A {{ data_dir }} {{ data_dir }}/releases | grep -E '^[.](staging|incoming)'"
+  tasks:
+    - name: Make the packages
+      ansible.builtin.shell: |
+        set -euo pipefail
+        rm -rf {{ packages }}
+        mkdir -p {{ packages }}/src {{ packages }}/graph {{ packages }}/app
+        cd {{ packages }}/src
+        git init -q .
+        echo hello > file.txt
+        git add -A
+        git -c user.name=ci -c user.email=ci@example.invalid commit -qm one
+        pos=$(git rev-parse HEAD)
+        git update-ref refs/remotes/origin/Some/branch HEAD
+        git bundle create -q ../source.bundle refs/remotes/origin/Some/branch
+        cd ..
+        echo '{}' > graph/graph.augmented.json
+        tar -czf graph.tar.gz -C graph graph.augmented.json
+        cat > app/Dockerfile <<'EOF'
+        FROM busybox
+        USER 65532:65532
+        HEALTHCHECK --interval=2s --timeout=2s --retries=3 \
+          CMD cat /data/source/.git/index /data/source/file.txt /data/graph/graph.augmented.json /data/auth/auth.json >/dev/null && touch /data/log/ok
+        CMD ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"]
+        EOF
+        sum() { sha256sum "$1" | cut -d' ' -f1; }
+        # <folder> <MCP commit> <source commit>
+        package() {
+          mkdir "$1"
+          cp source.bundle graph.tar.gz "$1/"
+          (cat app/Dockerfile; echo "LABEL commit=$2") > "$1/Dockerfile"
+          tar -czf "$1/app.tar.gz" -C "$1" Dockerfile
+          rm "$1/Dockerfile"
+          cat > "$1/manifest.json" <<EOF
+        {
+          "mcp_commit": "$2",
+          "pos_commit": "$3",
+          "bundle_ref": "refs/remotes/origin/Some/branch",
+          "data_version": "${3:0:10}-0123abcd",
+          "sha256": {
+            "app.tar.gz": "$(sum "$1/app.tar.gz")",
+            "source.bundle": "$(sum "$1/source.bundle")",
+            "graph.tar.gz": "$(sum "$1/graph.tar.gz")"
+          }
+        }
+        EOF
+        }
+        a=$(printf 'a%.0s' $(seq 40))
+        b=$(printf 'b%.0s' $(seq 40))
+        package v1 "$a" "$pos"
+        package v2 "$b" "$pos"
+        cp -r v1 corrupted
+        echo x >> corrupted/graph.tar.gz
+        cp -r v1 bad_ref
+        sed -i 's#origin/Some/branch#origin/../../heads/x#' bad_ref/manifest.json
+        # Checksums are fine, but the bundle does not hold this commit: fails after the files were sent.
+        package missing_commit "$a" "$b"
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Write a script that prints the state
+      ansible.builtin.copy:
+        dest: "{{ packages }}/state.sh"
+        mode: "0755"
+        # Image, container ID and start time; then the inode of each release.
+        content: |
+          set -eu
+          docker inspect -f '{% raw %}{{.Config.Image}} {{.Id}} {{.State.StartedAt}}{% endraw %}' $(docker compose -p pos-source ps -q)
+          stat -c '%i %n' {{ data_dir }}/releases/*
+
+    - name: Stand in for the gateway's auth directory
+      ansible.builtin.file:
+        path: "{{ ai_root }}/platform/data/auth"
+        state: directory
+        owner: "65532"
+        group: "65532"
+        mode: "0700"
+
+    - name: Stand in for auth.json
+      ansible.builtin.copy:
+        dest: "{{ ai_root }}/platform/data/auth/auth.json"
+        content: "{}"
+        owner: "65532"
+        group: "65532"
+        mode: "0600"
+
+    - name: Leave a half-finished release, as an interrupted run would
+      ansible.builtin.shell: |
+        set -eu
+        v=$(python3 -c 'import json; print(json.load(open("{{ packages }}/v1/manifest.json"))["data_version"])')
+        mkdir -p "{{ data_dir }}/releases/.staging-$v/source" "{{ data_dir }}/releases/.staging-old"
+        echo junk > "{{ data_dir }}/releases/.staging-$v/source/junk"
+      changed_when: true
+
+    - name: Deploy v1
+      ansible.builtin.include_tasks: pos_source_deploy.yml
+      vars:
+        package_name: v1
+
+    - name: State after v1
+      ansible.builtin.set_fact:
+        v1: "{{ state.stdout_lines }}"
+
+    - name: Nothing else is left, and others cannot read the release
+      ansible.builtin.shell: |
+        ! {{ no_leftovers_cmd }} &&
+        ! ls {{ data_dir }}/releases/*/source/junk &&
+        test -z "$(find {{ data_dir }}/releases -mindepth 1 -perm /007 ! -type l)"
+      changed_when: false
+
+    - name: Deploy v1 again
+      ansible.builtin.include_tasks: pos_source_deploy.yml
+      vars:
+        package_name: v1
+
+    - name: State after the second run
+      ansible.builtin.set_fact:
+        v1_again: "{{ state.stdout_lines }}"
+
+    - name: The container was not touched and the data not sent again
+      ansible.builtin.assert:
+        that: v1_again == v1
+
+    - name: Deploy v2 (new server code, same data)
+      ansible.builtin.include_tasks: pos_source_deploy.yml
+      vars:
+        package_name: v2
+
+    - name: State after v2
+      ansible.builtin.set_fact:
+        v2: "{{ state.stdout_lines }}"
+
+    - name: The container runs v2 on the same release
+      ansible.builtin.assert:
+        that:
+          - "'pos-source-mcp:bbbb' in v2[0]"
+          - v2[1:] == v1[1:]
+
+    - name: Go back to v1
+      ansible.builtin.include_tasks: pos_source_deploy.yml
+      vars:
+        package_name: v1
+
+    - name: State after going back
+      ansible.builtin.set_fact:
+        back: "{{ state.stdout_lines }}"
+
+    - name: The container runs v1 again
+      ansible.builtin.assert:
+        that:
+          - "'pos-source-mcp:aaaa' in back[0]"
+          - back[1:] == v1[1:]
+
+    - name: Bad packages are refused
+      ansible.builtin.include_tasks: pos_source_refused.yml
+      loop:
+        - { name: corrupted, error: "does not match manifest.json" }
+        - { name: bad_ref, error: "unexpected format" }
+        - { name: missing_commit, error: "non-zero return code" }
+      loop_control:
+        loop_var: bad
+
+    - name: State after the refused packages
+      ansible.builtin.command: "sh {{ packages }}/state.sh"
+      register: after_bad
+      changed_when: false
+
+    - name: The running container was not touched
+      ansible.builtin.assert:
+        that: after_bad.stdout_lines == back

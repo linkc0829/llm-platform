@@ -9,7 +9,7 @@
   vars:
     ssh_subnets: [0.0.0.0/0]         # keep the runner reachable
     client_subnets: [10.99.0.0/16]
-    exposed_ports: [12599, 12598, 3000]
+    exposed_ports: [12599, 12598, 12597, 3000]
   roles:
     - firewall
   post_tasks:

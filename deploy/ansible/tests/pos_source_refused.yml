@@ -1,0 +1,20 @@
+---
+# Included by pos_source.yml for each bad package.
+- name: "Refused: {{ bad.name }}"
+  block:
+    - name: Deploy it
+      ansible.builtin.include_tasks: pos_source_deploy.yml
+      vars:
+        package_name: "{{ bad.name }}"
+    - name: The role should have stopped the play
+      ansible.builtin.fail:
+        msg: GUARD_LET_THROUGH
+  rescue:
+    # Match the role's own wording: the sentinel above must not satisfy it.
+    - name: "The role refused it: {{ bad.error }}"
+      ansible.builtin.assert:
+        that: bad.error in (ansible_failed_result.msg | string) or bad.error in (ansible_failed_result.results | default([]) | string)
+
+- name: No package files or unfinished release are left
+  ansible.builtin.shell: "! {{ no_leftovers_cmd }}"
+  changed_when: false

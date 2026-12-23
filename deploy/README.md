@@ -1,6 +1,6 @@
 # Deploying on the AI Station
 
-Everything runs on the POC host: Ubuntu 24.04, RTX 6000 Ada 48GB, `192.168.22.101`. It is split into three Docker Compose projects on one external network, `ai-net`:
+Everything runs on the POC host: Ubuntu 24.04, RTX 6000 Ada 48GB, `192.168.22.101`. It is split into three Docker Compose projects on one external network, `ai-net`, plus an optional fourth, [`pos-source`](#source-query-mcp-pos-source), on its own network:
 
 | Project | Services | Talks to |
 | --- | --- | --- |
@@ -34,9 +34,10 @@ ansible-playbook site.yml --ask-vault-pass --tags stack -e only=platform   # app
 | `nvidia_driver` | driver + headers; reboots only with `-e allow_reboot=true`, otherwise stops and asks for a reboot. Puts the branch's `nvidia*-<branch>` packages on apt hold so a background upgrade cannot leave the userspace ahead of the loaded kernel module (which stops every new GPU container until a reboot). To change branch, `apt-mark unhold` the old packages first |
 | `docker`, `nvidia_toolkit` | Docker's apt repo, the NVIDIA toolkit; `daemon.json` with log rotation, the nvidia runtime and `live-restore`, so a Docker daemon restart does not restart vLLM. The first run that turns `live-restore` on still restarts the containers once |
 | `ai_dirs` | the directories below, the `ailogs` group, pre-created 0640 log files |
-| `firewall` | UFW: SSH from `ssh_subnets` first, then 12599/12598/3000 from `client_subnets`. **Docker-published ports skip UFW**, so the same allowlist also goes into Docker's `DOCKER-USER` chain, for the default-route interface only (a second LAN-facing NIC would need adding) |
+| `firewall` | UFW: SSH from `ssh_subnets` first, then 12599/12598/12597/3000 from `client_subnets`. **Docker-published ports skip UFW**, so the same allowlist also goes into Docker's `DOCKER-USER` chain, for the default-route interface only (a second LAN-facing NIC would need adding) |
 | `disk_probe` | systemd timer, every 10 min, `host_disk` lines into `host.log` |
 | `ready_probe` | systemd timer, every 1 min, `host_ready` lines into `host.log` probing gateway `/readyz` and kb `/ready` |
+| `pos_source` | the source-query MCP, only through `pos-source.yml`; see [below](#source-query-mcp-pos-source) |
 | `stack` | pinned checkout of this repo, one 0600 `.env` per project, `ai-net`, `compose up` in order |
 
 - **Secrets** live only in `vault.yml` (ansible-vault) and in the 0600 `.env` files it writes. The tasks that write them set `no_log` and `diff: false`, so `--check --diff` does not print them. Keep the vault password in the maintainers' password manager.
@@ -59,6 +60,22 @@ sudo KB_GATEWAY_TOKEN=unused docker compose run --rm --no-deps kb /app/kbtoken c
 
 Put the second token in `vault.yml` as `vault_kb_gateway_token`, then rerun `--tags stack`. Both tokens are shown only once.
 
+### Source-query MCP (`pos-source`)
+
+An MCP server on `:12597` that answers questions about one pinned source tree and its call graph. Its code and data come as a package made on the development machine by the server repo's `scripts/package_deploy.py`, so the host needs no access to either repo. It has its own playbook: `site.yml` never touches it, and it touches no other service and needs no vault.
+
+```bash
+ansible-playbook pos-source.yml -k -K --tags firewall --check --diff   # preview the port rules
+ansible-playbook pos-source.yml -k -K -e package=/path/to/<package>
+```
+
+- **What a run does.** Applies the `firewall` role, compares the package with the SHA-256 in its `manifest.json`, installs what the host does not have yet, starts the container and waits until it is healthy.
+- **Upgrade.** Run it with the new package. The data version and the server version are separate: a package with only new server code does not send the data again.
+- **Go back.** Run it with the older package. Its data and image are still on the host. Do the same if a new version does not become healthy: the play stops with the container log and does not switch back by itself.
+- **Old versions are kept.** Each data version takes about 360 MB in `/srv/ai/pos-source/releases/`. Delete one only if `/srv/ai/pos-source/.env` does not name it.
+- **Access.** Any valid token in the gateway's `auth.json` can use it, so `site.yml` has to be deployed first. If `auth.json` becomes unreadable, the server keeps its last good copy and `/ready` returns 503.
+- **Query log.** `/srv/ai/pos-source/log` records who looked up what. Alloy does not read it, so none of it reaches Loki.
+
 ### Backup, restore, migration
 
 ```bash
@@ -68,23 +85,25 @@ ansible-playbook restore.yml -e backup_file=backups/ai-station-<ts>.tar.gz
 ```
 
 - **`backup.yml`**
-  - First stops every writer: `platform`, `observability` and the disk probe timer. vLLM keeps running. Expect a few minutes of downtime, so run it off-hours.
-  - Then tars `platform/data` and `observability/data` as 0600, pulls the tar to `deploy/ansible/backups/` (0700 directory, 0600 file) and compares sha256.
+  - First stops every writer: `platform`, `observability`, `pos-source` if it is deployed, and the disk probe timer. vLLM keeps running. Expect a few minutes of downtime, so run it off-hours.
+  - Then tars `platform/data`, `observability/data` and `pos-source/log` (if there is one) as 0600, pulls the tar to `deploy/ansible/backups/` (0700 directory, 0600 file) and compares sha256.
   - Deletes the host's copy only after the checksums match, and keeps the newest `backup_keep` (default 7).
   - In `routine` mode it starts everything again. In `migrate` mode it leaves the host stopped.
 - **Not backed up:**
   - `hf-cache` and `vllm-cache`: 28.7 GB that can be downloaded again, but the first download took 76 minutes.
   - Images, which are rebuilt.
+  - `pos-source/releases`, which can be packaged again.
   - `vault.yml`, which is kept by whoever maintains it.
 - **`restore.yml`**
-  - Stops `platform` and `observability`, extracts with numeric owners, then reapplies the directory owners.
-  - **Never starts anything.** It refuses to overwrite an existing `auth.json` unless given `-e confirm_overwrite=true`.
+  - Stops `platform`, `observability` and `pos-source` (if deployed), extracts with numeric owners, then reapplies the directory owners.
+  - **Never starts anything**, and a stopped container stays stopped after a reboot. The last message says how to start each part. It refuses to overwrite an existing `auth.json` unless given `-e confirm_overwrite=true`.
 - **Migrating to the 96GB machine.** Order matters, so the new host never starts without its data. With both hosts in the inventory, pass `--limit <host>` on every step:
   1. New host: `site.yml --tags host`. Deploys nothing.
   2. Old host: `backup.yml -e mode=migrate`. Stops every writer, backs up, stays stopped.
   3. New host: `restore.yml -e backup_file=…`
   4. New host: `site.yml --tags stack`
-  5. Run the acceptance checklist, then switch clients to the new IP. Keep the old host stopped as a rollback.
+  5. If the old host ran `pos-source`, new host: `pos-source.yml -e package=…`
+  6. Run the acceptance checklist, then switch clients to the new IP. Keep the old host stopped as a rollback.
 
 ## Host directories
 
@@ -97,6 +116,8 @@ ansible-playbook restore.yml -e backup_file=backups/ai-station-<ts>.tar.gz
 | `/srv/ai/observability/data/loki/` | `10001` 0750 | Loki |
 | `/srv/ai/observability/data/alloy/` | `473` 0750 | Alloy read positions |
 | `/srv/ai/observability/data/grafana/` | `472:0` 0750 | Grafana (users, sessions) |
+| `/srv/ai/pos-source/releases/` | `root:65532`, no access for others | source-query MCP (ro) |
+| `/srv/ai/pos-source/log/` | `65532:65532` 0700 | source-query MCP (rw): who looked up what |
 | `/srv/ai/hf-cache`, `/srv/ai/vllm-cache` | root | vLLM (runs as root in its image) |
 
 - **`auth.json` is mounted as a directory.** kb replaces the file by renaming a new one over it, and a rename fails on a single-file bind mount. The gateway notices the change and re-reads it.
@@ -133,12 +154,12 @@ ansible-playbook restore.yml -e backup_file=backups/ai-station-<ts>.tar.gz
 - Anyone who knows which ID belongs to which person can still identify people. That includes admins and anyone who can read `auth.json`.
 - To map IDs to names, an admin runs `usagecost` on the host.
 
-**Backups of the data directories are sensitive.** They hold `auth.json` (token hashes) and `kb.log` (question text). Only the maintainers of this host may read them.
+**Backups of the data directories are sensitive.** They hold `auth.json` (token hashes), `kb.log` (question text) and the source-query MCP's log. Only the maintainers of this host may read them.
 
 ## Grafana
 
 - Anonymous access and self sign-up are off. Only the admin creates accounts: **Viewer** for colleagues, **Admin** for maintainers.
-- **Cleartext risk:** Grafana (`:3000`), the gateway (`:12599`) and kb (`:12598`) use plain HTTP on the LAN. Passwords and bearer tokens travel unencrypted. TLS or a VPN comes in Phase 6.
+- **Cleartext risk:** Grafana (`:3000`), the gateway (`:12599`), kb (`:12598`) and the source-query MCP (`:12597`) use plain HTTP on the LAN. Passwords and bearer tokens travel unencrypted. TLS or a VPN comes in Phase 6.
   - Until then, UFW limits which source networks can connect.
   - Viewer passwords must not be reused anywhere else.
 - **Dashboard: LLM Platform.** Panels:
@@ -162,6 +183,7 @@ ansible-playbook restore.yml -e backup_file=backups/ai-station-<ts>.tar.gz
 | vLLM | `/health` (python3) | 30s / 20m (cold start downloads and compiles) |
 | gateway | `/healthz` via `/app/healthcheck` | 10s / 10s |
 | kb | `/ready` via `/app/healthcheck` | 15s / 60s |
+| source-query MCP | `/ready` via python3 | 15s / 120s (loads the call graph) |
 | Alloy | `/-/ready` via bash `/dev/tcp` (no curl in the image) | 15s / 30s |
 | Grafana | `/api/health` via curl | 15s / 30s |
 | Loki | none: distroless image, no shell. Check it with `docker compose exec grafana curl -fsS http://loki:3100/ready` | — |
@@ -203,7 +225,7 @@ Each healthcheck tests only its own container. The whole request chain is tested
    - start it again: `/readyz` returns to 200.
 6. The disk panel has data (`systemctl list-timers ai-disk-probe.timer` shows it scheduled).
 7. `docker stats`: record vLLM's RAM use.
-8. Firewall: from a machine in `client_subnets`, ports 12599/12598/3000 connect; from one outside it, they time out. This checks the `DOCKER-USER` rules, not just UFW.
+8. Firewall: from a machine in `client_subnets`, ports 12599/12598/12597/3000 connect; from one outside it, they time out. This checks the `DOCKER-USER` rules, not just UFW.
 9. Backup/restore drill:
    - `backup.yml` (routine): the writers and the timer were stopped, then started again;
    - the tar is 0600 on the host (while it exists) and on the control node;
