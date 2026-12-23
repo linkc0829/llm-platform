@@ -1,0 +1,58 @@
+---
+- name: Create the package and staging directories (root only)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ pos_source_incoming }}"
+    - "{{ pos_source_staging }}"
+    - "{{ pos_source_staging }}/graph"
+
+- name: Copy the source and the call graph
+  ansible.builtin.copy:
+    src: "{{ package }}/{{ item }}"
+    dest: "{{ pos_source_incoming }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: [source.bundle, graph.tar.gz]
+
+- name: Extract the call graph
+  ansible.builtin.unarchive:
+    src: "{{ pos_source_incoming }}/graph.tar.gz"
+    dest: "{{ pos_source_staging }}/graph"
+    remote_src: true
+    owner: root
+    group: root
+
+# Not `git clone`: the bundle has no HEAD. The permissions come last, because
+# git rewrites .git/index with the umask, and the container (UID 65532) must be
+# able to read it. The rename is what makes the release visible.
+- name: Check out the source and publish the release
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    git init -q "$STAGING/source"
+    cd "$STAGING/source"
+    git fetch -q --no-tags "$BUNDLE" "$REF:refs/heads/deployed"
+    git checkout -q --detach "$COMMIT"
+    test "$(git rev-parse HEAD)" = "$COMMIT"
+    changed=$(git status --porcelain)
+    if [ -n "$changed" ]; then
+      echo "The checkout differs from the commit." >&2
+      exit 1
+    fi
+    cd /
+    chown -R root:65532 "$STAGING"
+    chmod -R g=rX,o= "$STAGING"
+    mv -T "$STAGING" "$RELEASE"
+  environment:
+    BUNDLE: "{{ pos_source_incoming }}/source.bundle"
+    REF: "{{ pos_source_manifest.bundle_ref }}"
+    COMMIT: "{{ pos_source_manifest.pos_commit }}"
+    STAGING: "{{ pos_source_staging }}"
+    RELEASE: "{{ pos_source_release }}"
+  changed_when: true

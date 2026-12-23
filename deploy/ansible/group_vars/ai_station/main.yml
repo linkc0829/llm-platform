@@ -49,13 +49,14 @@ ailogs_gid: 2500
 # but the relay is not authenticated.
 grafana_smtp_skip_verify: false
 
-# Clients allowed to reach gateway 12599, kb 12598 and Grafana 3000.
+# Clients allowed to reach gateway 12599, kb 12598, the source-query MCP 12597
+# and Grafana 3000.
 # Plain HTTP (decided until Phase 6), so keep this as narrow as practical.
 client_subnets: []            # e.g. ["192.168.17.0/24"]
 # Sources allowed to SSH. Checked before UFW is enabled, so the play cannot
 # lock the operator out.
 ssh_subnets: []               # e.g. ["192.168.17.0/24"]
-exposed_ports: [12599, 12598, 3000]
+exposed_ports: [12599, 12598, 12597, 3000]
 
 # Leave empty until IT provides an internal NTP server (public NTP is blocked).
 ntp_server: ""

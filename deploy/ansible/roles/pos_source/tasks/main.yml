@@ -1,0 +1,153 @@
+---
+- name: Require -e package
+  ansible.builtin.assert:
+    that: package is defined
+    fail_msg: Pass -e package=<package folder on the control node>.
+
+- name: Read the manifest
+  ansible.builtin.set_fact:
+    pos_source_manifest: "{{ lookup('ansible.builtin.file', package ~ '/manifest.json') | from_json }}"
+
+# These become paths, an image tag and git arguments run as root.
+- name: Check the manifest fields
+  ansible.builtin.assert:
+    that:
+      - pos_source_manifest.mcp_commit is match('[0-9a-f]{40}\\Z')
+      - pos_source_manifest.pos_commit is match('[0-9a-f]{40}\\Z')
+      - pos_source_manifest.data_version is match('[0-9a-f]{10}-[0-9a-f]{8}\\Z')
+      - pos_source_manifest.bundle_ref is match('refs/remotes/origin/[A-Za-z0-9._/-]+\\Z')
+      - "'..' not in pos_source_manifest.bundle_ref"
+    fail_msg: "{{ package }}/manifest.json has a field in an unexpected format."
+
+- name: Checksum the package files
+  ansible.builtin.stat:
+    path: "{{ package }}/{{ item }}"
+    checksum_algorithm: sha256
+  loop: [app.tar.gz, source.bundle, graph.tar.gz]
+  register: pos_source_files
+  delegate_to: localhost
+  become: false
+
+- name: Compare with the manifest
+  ansible.builtin.assert:
+    that: item.stat.exists and item.stat.checksum == pos_source_manifest.sha256[item.item]
+    fail_msg: "{{ item.item }} is missing or does not match manifest.json. Make the package again."
+    quiet: true
+  loop: "{{ pos_source_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Look for the gateway's auth.json
+  ansible.builtin.stat:
+    path: "{{ ai_root }}/platform/data/auth/auth.json"
+  register: pos_source_auth
+
+- name: Require auth.json
+  ansible.builtin.assert:
+    that: pos_source_auth.stat.exists
+    fail_msg: "{{ ai_root }}/platform/data/auth/auth.json is missing. Deploy the platform first (site.yml)."
+
+- name: Deploy
+  vars:
+    pos_source_root: "{{ ai_root }}/pos-source"
+    pos_source_incoming: "{{ pos_source_root }}/.incoming"
+    pos_source_release: "{{ pos_source_root }}/releases/{{ pos_source_manifest.data_version }}"
+    pos_source_staging: "{{ pos_source_root }}/releases/.staging-{{ pos_source_manifest.data_version }}"
+    pos_source_image: "pos-source-mcp:{{ pos_source_manifest.mcp_commit }}"
+  block:
+    # UID/GID 65532 is the user in the image, the same as the gateway's.
+    - name: Create the directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner | default('root') }}"
+        group: "65532"
+        mode: "{{ item.mode | default('0750') }}"
+      loop:
+        - { path: "{{ pos_source_root }}" }
+        - { path: "{{ pos_source_root }}/releases" }
+        - { path: "{{ pos_source_root }}/log", owner: "65532", mode: "0700" }
+
+    - name: Find what an interrupted run left behind
+      ansible.builtin.find:
+        paths: "{{ pos_source_root }}/releases"
+        patterns: ".staging-*"
+        file_type: directory
+        hidden: true
+      register: pos_source_leftovers
+
+    - name: Remove it
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ pos_source_leftovers.files | map(attribute='path') | list + [pos_source_incoming] }}"
+
+    - name: Look for this data version
+      ansible.builtin.stat:
+        path: "{{ pos_source_release }}"
+      register: pos_source_existing
+
+    - name: Install the source and the call graph
+      ansible.builtin.include_tasks: data.yml
+      when: not pos_source_existing.stat.exists
+
+    - name: Look for this image
+      ansible.builtin.command: "docker image inspect {{ pos_source_image }}"
+      register: pos_source_has_image
+      changed_when: false
+      failed_when: pos_source_has_image.rc not in [0, 1]
+
+    - name: Build the image
+      ansible.builtin.include_tasks: image.yml
+      when: pos_source_has_image.rc == 1
+
+    - name: Install compose.yaml
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../../../pos-source/compose.yaml"
+        dest: "{{ pos_source_root }}/compose.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Point it at this data version and image
+      ansible.builtin.copy:
+        dest: "{{ pos_source_root }}/.env"
+        content: |
+          AI_ROOT={{ ai_root }}
+          DATA_VERSION={{ pos_source_manifest.data_version }}
+          MCP_COMMIT={{ pos_source_manifest.mcp_commit }}
+        owner: root
+        group: root
+        mode: "0644"
+
+    # Always run, so going back to an older package switches too. Compose
+    # leaves the container alone when nothing changed.
+    - name: Start it and wait until it is healthy
+      ansible.builtin.command: docker compose up -d --wait --wait-timeout 200
+      args:
+        chdir: "{{ pos_source_root }}"
+      register: pos_source_up
+      changed_when: pos_source_up.stderr is search('Recreated|Created|Started')
+      failed_when: false
+
+    - name: Read the container log
+      ansible.builtin.command: docker compose logs --no-color --tail 50
+      args:
+        chdir: "{{ pos_source_root }}"
+      register: pos_source_log
+      changed_when: false
+      when: pos_source_up.rc != 0
+
+    - name: Stop unless it is healthy
+      ansible.builtin.fail:
+        msg: "{{ pos_source_up.stderr_lines + pos_source_log.stdout_lines }}"
+      when: pos_source_up.rc != 0
+
+  always:
+    - name: Remove the package files and any unfinished release
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ pos_source_incoming }}"
+        - "{{ pos_source_staging }}"

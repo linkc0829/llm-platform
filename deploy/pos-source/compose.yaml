@@ -1,0 +1,36 @@
+# Source-query MCP server. Deployed by ansible/pos-source.yml, which writes the
+# .env next to this file and builds the image from the package it is given.
+#
+# Its own network, not ai-net: it calls neither the gateway nor vLLM. It checks
+# bearer tokens against the gateway's auth.json by itself.
+name: pos-source
+
+services:
+  mcp:
+    image: pos-source-mcp:${MCP_COMMIT:?set by ansible/pos-source.yml}
+    # Built on this machine only; a missing tag must not be looked up on a registry.
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+      - ${AI_ROOT:?}/pos-source/releases/${DATA_VERSION:?}/source:/data/source:ro
+      - ${AI_ROOT:?}/pos-source/releases/${DATA_VERSION:?}/graph:/data/graph:ro
+      # A directory, not the file: kb replaces auth.json by rename.
+      - ${AI_ROOT:?}/platform/data/auth:/data/auth:ro
+      - ${AI_ROOT:?}/pos-source/log:/data/log
+    # Plain HTTP on the LAN; the firewall role limits the sources.
+    ports:
+      - "12597:12597"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Equal limits: no swap.
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 128
+    # A search may take 12 s; the default 10 s would cut it off on a redeploy.
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}

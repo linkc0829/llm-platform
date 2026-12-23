@@ -1,0 +1,14 @@
+---
+# Included by pos_source.yml: deploys {{ package_name }}, then reads the state.
+- name: "Choose the package {{ package_name }}"
+  ansible.builtin.set_fact:
+    package: "{{ packages }}/{{ package_name }}"
+
+- name: "Deploy {{ package_name }}"
+  ansible.builtin.include_role:
+    name: pos_source
+
+- name: "State after {{ package_name }}"
+  ansible.builtin.command: "sh {{ packages }}/state.sh"
+  register: state
+  changed_when: false

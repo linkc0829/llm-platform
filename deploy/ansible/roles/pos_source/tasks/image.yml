@@ -1,0 +1,22 @@
+---
+- name: Create the build directory (root only)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ pos_source_incoming }}"
+    - "{{ pos_source_incoming }}/app"
+
+- name: Copy and extract the server code
+  ansible.builtin.unarchive:
+    src: "{{ package }}/app.tar.gz"
+    dest: "{{ pos_source_incoming }}/app"
+    owner: root
+    group: root
+
+- name: Build it
+  ansible.builtin.command: "docker build -t {{ pos_source_image }} {{ pos_source_incoming }}/app"
+  changed_when: true

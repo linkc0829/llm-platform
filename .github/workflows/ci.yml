@@ -121,7 +121,7 @@ jobs:
           python-version: "3.12"
       - run: pip install ansible-core ansible-lint
       - run: |
-          for p in site.yml backup.yml restore.yml; do
+          for p in site.yml backup.yml restore.yml pos-source.yml; do
             ansible-playbook -i inventory.example.yml --syntax-check \
               -e vault_file=vault.example.yml -e backup_file=x "$p"
           done
@@ -133,6 +133,8 @@ jobs:
           for i in 1 2; do
             sudo "$(command -v ansible-playbook)" -i localhost, -c local tests/firewall.yml
           done
+      - name: pos_source role with a made-up package
+        run: sudo "$(command -v ansible-playbook)" -i localhost, -c local tests/pos_source.yml
       - name: stack port 8000 guard against real listeners
         run: sudo "$(command -v ansible-playbook)" -i localhost, -c local tests/port_guard.yml
       - name: stack shared-concurrency guard

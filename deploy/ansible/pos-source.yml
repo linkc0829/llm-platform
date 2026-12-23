@@ -1,0 +1,13 @@
+---
+# Deploys the source-query MCP server. Separate from site.yml: it needs a
+# package from the development machine, no vault, and touches no other service.
+#   ansible-playbook pos-source.yml -k -K --tags firewall --check --diff   # preview the port rules
+#   ansible-playbook pos-source.yml -k -K -e package=<package folder>
+# To go back, run it again with the older package.
+- name: Source-query MCP server
+  hosts: ai_station
+  become: true
+  roles:
+    # First: the port must have its DROP rule before anything listens on it.
+    - { role: firewall, tags: [firewall] }
+    - { role: pos_source }
